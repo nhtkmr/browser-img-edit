@@ -129,6 +129,7 @@
         <option value="image/png">PNG</option>
         <option value="image/jpeg">JPEG</option>
         <option value="image/webp">WebP</option>
+        <option value="image/tiff">TIFF</option>
       </select>
     </label>
     <label class="field" id="expQualityRow">品質
@@ -169,13 +170,16 @@
     <h2>アプリを起動できませんでした</h2>
     <p id="loadErrorMsg"></p>
     <ul>
-      <li><code>app.js</code> と <code>style.css</code> が <code>index.html</code> と同じフォルダーにあるか確認してください（<code>index.html</code> 単体では動きません）</li>
+      <li><code>app.js</code>・<code>style.css</code>・<code>lib</code> フォルダーが <code>index.html</code> と同じフォルダーにあるか確認してください（<code>index.html</code> 単体では動きません）</li>
       <li>Chrome / Edge / Firefox の最新版で開いてください</li>
       <li>または Web 版 <a href="https://nhtkmr.github.io/browser-img-edit/">https://nhtkmr.github.io/browser-img-edit/</a> を利用してください</li>
     </ul>
   </div>
 </div>
 
+<script src="lib/pako_inflate.min.js"></script>
+<script src="lib/UTIF.js"></script>
+<script src="lib/tiff.js"></script>
 <script src="app.js"></script>
 <script>
 // app.js が読み込めない（ファイル不足）／古いブラウザで実行できない場合に案内を出す（ES5 で記述）

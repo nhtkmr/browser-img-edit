@@ -1046,26 +1046,59 @@ async function loadFiles(files) {
   }
   const skipped = all.length - list.length;
   let added = 0;
-  const failed = [];
+  const failed = [], notes = [];
   for (const f of list) {
     try {
-      const img = await loadImage(f);
+      const tiff = await isTiffFile(f);
+      const { pages, total, errors } = tiff ? await loadTiff(f) : { pages: [{ img: await loadImage(f), blob: f, no: 1 }], total: 1, errors: [] };
+      const name = (f.name || '').replace(/\.[^.]+$/, '') || '画像';
       const first = state.layers.length === 0;
-      const l = makeImageLayer(img, (f.name || '').replace(/\.[^.]+$/, '') || '画像', f);
-      if (first) { state.canvas.w = img.naturalWidth; state.canvas.h = img.naturalHeight; addLayer(l, { center: false }); }
-      else addLayer(l);
+      if (first) { state.canvas.w = pages[0].img.naturalWidth; state.canvas.h = pages[0].img.naturalHeight; }
+      // 1 ページ目が最前面になるように後ろのページから追加する
+      for (const p of [...pages].reverse()) addLayer(makeImageLayer(p.img, total > 1 ? `${name} (${p.no})` : name, p.blob));
       added++;
+      if (total > 1) notes.push(`${f.name}: ${total} ページ中 ${pages.length} ページをレイヤーとして読み込みました（1 ページ目が最前面）`);
+      if (errors.length) notes.push(`${f.name}: 読み込めなかったページ: ${errors.map((e) => `${e.no}（${e.message}）`).join(', ')}`);
       if (first) zoomFit();
     } catch (err) {
       console.error('画像の読み込みに失敗:', f.name, err);
-      failed.push(f.name || '(名前なし)');
+      failed.push((f.name || '(名前なし)') + (err.tiff ? `（${err.message}）` : ''));
     }
   }
   if (added) commit();
-  const msgs = [];
+  const msgs = [...notes];
   if (failed.length) msgs.push(`読み込めませんでした（ブラウザが対応していない形式か、ファイルが壊れています）: ${failed.join(', ')}`);
   if (skipped) msgs.push(`画像以外の ${skipped} 件をスキップしました`);
   if (msgs.length) toast(msgs.join('\n'));
+}
+// TIFF はブラウザが表示できないため自前で展開する（拡張子ではなく中身で判定）
+const isTiffFile = async (f) => Tiff.isTiff(new Uint8Array(await f.slice(0, 8).arrayBuffer()));
+// 各ページを PNG に変換して返す。以降はふつうの画像と同じに扱える
+async function loadTiff(file) {
+  const buf = await file.arrayBuffer();
+  const list = Tiff.readPages(buf);
+  const pages = [], errors = [];
+  for (let i = 0; i < list.length; i++) {
+    try {
+      const blob = await canvasToBlob(tiffPageToCanvas(Tiff.decodePage(buf, list[i])));
+      pages.push({ img: await loadImage(blob), blob, no: i + 1 });
+    } catch (err) {
+      console.error('TIFF の読み込みに失敗:', file.name, i + 1, err);
+      errors.push({ no: i + 1, message: err.message || String(err) });
+    }
+  }
+  if (!pages.length) throw Object.assign(new Error(errors.length ? errors[0].message : 'ページがありません'), { tiff: true });
+  return { pages, total: list.length, errors };
+}
+function tiffPageToCanvas({ width: w, height: h, data, orientation: o }) {
+  const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+  cv.getContext('2d').putImageData(new ImageData(data, w, h), 0, 0);
+  // Orientation タグ（2〜8）の回転・反転を反映する
+  const m = { 2: [-1, 0, 0, 1, w, 0], 3: [-1, 0, 0, -1, w, h], 4: [1, 0, 0, -1, 0, h], 5: [0, 1, 1, 0, 0, 0], 6: [0, 1, -1, 0, h, 0], 7: [0, -1, -1, 0, h, w], 8: [0, -1, 1, 0, 0, w] }[o];
+  if (!m) return cv;
+  const out = document.createElement('canvas'); out.width = o >= 5 ? h : w; out.height = o >= 5 ? w : h;
+  const ctx = out.getContext('2d'); ctx.setTransform(...m); ctx.drawImage(cv, 0, 0);
+  return out;
 }
 function loadImage(file) {
   return new Promise((resolve, reject) => {
@@ -1580,7 +1613,7 @@ function exportDims() {
 }
 function updateExportInfo() {
   const fmt = $('#expFormat').value;
-  $('#expQualityRow').style.display = fmt === 'image/png' ? 'none' : '';
+  $('#expQualityRow').style.display = fmt === 'image/png' || fmt === 'image/tiff' ? 'none' : '';
   $('#expQualityVal').textContent = $('#expQuality').value;
   const d = exportDims();
   $('#expInfo').textContent = `出力サイズ: ${d.w} × ${d.h} px`;
@@ -1603,15 +1636,19 @@ $('#expDo').onclick = () => {
   else if (fmt === 'image/jpeg' && $('#expWhiteBg').checked) { ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, d.w, d.h); }
   ctx.scale(d.s, d.s);
   renderScene(ctx);
-  const ext = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp' }[fmt];
+  const ext = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp', 'image/tiff': '.tif' }[fmt];
   const name = ($('#expName').value.trim() || 'image') + ext;
-  cv.toBlob((blob) => {
+  const save = (blob) => {
     if (!blob) { console.error('書き出しに失敗しました'); return; }
     const a = el('a', { href: URL.createObjectURL(blob), download: name });
     document.body.append(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
     modal.hidden = true;
-  }, fmt, q);
+  };
+  // toBlob は未対応の形式だと黙って PNG を返すため、TIFF は自前で作る
+  if (fmt !== 'image/tiff') { cv.toBlob(save, fmt, q); return; }
+  try { save(Tiff.encode(ctx.getImageData(0, 0, d.w, d.h))); }
+  catch (err) { console.error(err); toast('TIFF を書き出せませんでした（画像が大きすぎる可能性があります）'); }
 };
 
 // =====================================================================

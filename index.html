@@ -130,6 +130,23 @@
         <option value="image/jpeg">JPEG</option>
         <option value="image/webp">WebP</option>
         <option value="image/tiff">TIFF</option>
+        <option value="application/pdf">PDF</option>
+      </select>
+    </label>
+    <label class="field" id="expPaperRow" hidden>用紙
+      <select id="expPaper">
+        <option value="fit">画像に合わせる</option>
+        <option value="a4">A4</option>
+        <option value="a3">A3</option>
+        <option value="b5">B5</option>
+        <option value="b4">B4</option>
+        <option value="letter">レター</option>
+      </select>
+    </label>
+    <label class="field" id="expPagesRow" hidden>ページ
+      <select id="expPages">
+        <option value="one">見たまま 1 ページ</option>
+        <option value="layers">レイヤーごとに 1 ページ</option>
       </select>
     </label>
     <label class="field" id="expQualityRow">品質
@@ -145,7 +162,7 @@
       <input type="number" id="expSize" value="100" min="1">
     </label>
     <div id="expInfo" class="hint"></div>
-    <label class="field check"><input type="checkbox" id="expWhiteBg" checked> 透明部分を白で塗る（JPEGなど透明非対応のとき）</label>
+    <label class="field check" id="expWhiteBgRow"><input type="checkbox" id="expWhiteBg" checked> 透明部分を白で塗る（JPEGなど透明非対応のとき）</label>
     <div class="row end">
       <button type="button" id="expCancel">キャンセル</button>
       <button type="button" id="expDo" class="primary">ダウンロード</button>
@@ -180,6 +197,7 @@
 <script src="lib/pako_inflate.min.js"></script>
 <script src="lib/UTIF.js"></script>
 <script src="lib/tiff.js"></script>
+<script src="lib/pdf.js"></script>
 <script src="app.js"></script>
 <script>
 // app.js が読み込めない（ファイル不足）／古いブラウザで実行できない場合に案内を出す（ES5 で記述）

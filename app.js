@@ -1615,10 +1615,15 @@ function updateExportInfo() {
   const fmt = $('#expFormat').value;
   $('#expQualityRow').style.display = fmt === 'image/png' || fmt === 'image/tiff' ? 'none' : '';
   $('#expQualityVal').textContent = $('#expQuality').value;
+  const pdf = fmt === 'application/pdf';
+  $('#expPaperRow').hidden = $('#expPagesRow').hidden = !pdf;
+  $('#expWhiteBgRow').hidden = pdf; // PDF の透明部分は常に塗る
   const d = exportDims();
-  $('#expInfo').textContent = `出力サイズ: ${d.w} × ${d.h} px`;
+  $('#expInfo').textContent = pdf && $('#expPages').value === 'layers'
+    ? `表示中のレイヤー ${state.layers.filter((l) => l.visible).length} 枚を、上から順に 1 ページずつ書き出します`
+    : `出力サイズ: ${d.w} × ${d.h} px`;
 }
-for (const id of ['#expFormat', '#expSizeMode', '#expSize', '#expQuality']) $(id).addEventListener('input', updateExportInfo);
+for (const id of ['#expPages', '#expFormat', '#expSizeMode', '#expSize', '#expQuality']) $(id).addEventListener('input', updateExportInfo);
 $('#expSizeMode').addEventListener('change', () => {
   const m = $('#expSizeMode').value;
   $('#expSize').value = m === 'scale' ? 100 : m === 'width' ? state.canvas.w : state.canvas.h;
@@ -1627,16 +1632,42 @@ $('#expSizeMode').addEventListener('change', () => {
 $('#btnExport').onclick = openExport;
 $('#expCancel').onclick = () => { modal.hidden = true; };
 modal.addEventListener('click', (e) => { if (e.target === modal) modal.hidden = true; });
-$('#expDo').onclick = () => {
+// 用紙サイズ（縦向き、mm）
+const PAPERS = { a4: [210, 297], a3: [297, 420], b5: [182, 257], b4: [257, 364], letter: [215.9, 279.4] };
+// w × h px の画像を載せるページの寸法と画像の位置（pt）を決める
+function pdfLayout(w, h, paper) {
+  if (!PAPERS[paper]) {
+    const k = Math.min(0.75, 14400 / Math.max(w, h)); // 96dpi 換算。14400pt は PDF の上限
+    return { pageW: w * k, pageH: h * k, x: 0, y: 0, w: w * k, h: h * k };
+  }
+  let [pageW, pageH] = PAPERS[paper].map((mm) => mm * 72 / 25.4);
+  if (w > h) [pageW, pageH] = [pageH, pageW];
+  const k = Math.min(pageW / w, pageH / h);
+  return { pageW, pageH, x: (pageW - w * k) / 2, y: (pageH - h * k) / 2, w: w * k, h: h * k };
+}
+async function exportPdf(scale, q, paper, perLayer) {
+  const bg = state.canvas.bg === 'color' ? state.canvas.bgColor : '#ffffff';
+  // レイヤーパネルの上（最前面）から順にページにする
+  const targets = perLayer
+    ? state.layers.filter((l) => l.visible).reverse().map((l) => ({ box: layerBBox(l), draw: (ctx) => renderLayer(ctx, { ...l, blend: 'source-over' }) }))
+    : [{ box: { x: 0, y: 0, w: state.canvas.w, h: state.canvas.h }, draw: (ctx) => renderScene(ctx) }];
+  const pages = [];
+  for (const { box, draw } of targets) {
+    const cv = document.createElement('canvas');
+    cv.width = Math.max(1, Math.round(box.w * scale)); cv.height = Math.max(1, Math.round(box.h * scale));
+    const ctx = cv.getContext('2d');
+    ctx.fillStyle = bg; ctx.fillRect(0, 0, cv.width, cv.height);
+    ctx.scale(scale, scale); ctx.translate(-box.x, -box.y);
+    draw(ctx);
+    const jpeg = new Uint8Array(await (await canvasToBlob(cv, 'image/jpeg', q)).arrayBuffer());
+    pages.push({ jpeg, imgW: cv.width, imgH: cv.height, ...pdfLayout(cv.width, cv.height, paper) });
+  }
+  return Pdf.build(pages);
+}
+$('#expDo').onclick = async () => {
   const fmt = $('#expFormat').value, q = parseInt($('#expQuality').value, 10) / 100;
   const d = exportDims();
-  const cv = document.createElement('canvas'); cv.width = d.w; cv.height = d.h;
-  const ctx = cv.getContext('2d');
-  if (state.canvas.bg === 'color') { ctx.fillStyle = state.canvas.bgColor; ctx.fillRect(0, 0, d.w, d.h); }
-  else if (fmt === 'image/jpeg' && $('#expWhiteBg').checked) { ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, d.w, d.h); }
-  ctx.scale(d.s, d.s);
-  renderScene(ctx);
-  const ext = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp', 'image/tiff': '.tif' }[fmt];
+  const ext = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp', 'image/tiff': '.tif', 'application/pdf': '.pdf' }[fmt];
   const name = ($('#expName').value.trim() || 'image') + ext;
   const save = (blob) => {
     if (!blob) { console.error('書き出しに失敗しました'); return; }
@@ -1645,6 +1676,21 @@ $('#expDo').onclick = () => {
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
     modal.hidden = true;
   };
+  if (fmt === 'application/pdf') {
+    const perLayer = $('#expPages').value === 'layers';
+    if (perLayer && !state.layers.some((l) => l.visible)) { toast('表示中のレイヤーがありません'); return; }
+    $('#expDo').disabled = true;
+    try { save(await exportPdf(d.s, q, $('#expPaper').value, perLayer)); }
+    catch (err) { console.error(err); toast('PDF を書き出せませんでした（画像が大きすぎる可能性があります）'); }
+    finally { $('#expDo').disabled = false; }
+    return;
+  }
+  const cv = document.createElement('canvas'); cv.width = d.w; cv.height = d.h;
+  const ctx = cv.getContext('2d');
+  if (state.canvas.bg === 'color') { ctx.fillStyle = state.canvas.bgColor; ctx.fillRect(0, 0, d.w, d.h); }
+  else if (fmt === 'image/jpeg' && $('#expWhiteBg').checked) { ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, d.w, d.h); }
+  ctx.scale(d.s, d.s);
+  renderScene(ctx);
   // toBlob は未対応の形式だと黙って PNG を返すため、TIFF は自前で作る
   if (fmt !== 'image/tiff') { cv.toBlob(save, fmt, q); return; }
   try { save(Tiff.encode(ctx.getImageData(0, 0, d.w, d.h))); }
